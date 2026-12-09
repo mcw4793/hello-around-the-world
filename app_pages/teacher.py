@@ -1,6 +1,7 @@
 
 import csv
 import io
+
 import streamlit as st
 
 from db_supabase import (
@@ -8,13 +9,7 @@ from db_supabase import (
     fetch_all_students,
     fetch_student_logs,
     update_student_password,
-)
-
-
-st.set_page_config(
-    page_title="교사용 대시보드 | Hello Around the World",
-    page_icon="📊",
-    layout="wide",
+    get_admin_client,
 )
 
 
@@ -32,12 +27,92 @@ if st.session_state.get("role") != "teacher":
 
 
 # --------------------------------------------------
+# Helper functions
+# --------------------------------------------------
+
+def safe_percent(value):
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_progress_data():
+    """학생별 user_progress 데이터를 가져옵니다."""
+    try:
+        admin = get_admin_client()
+
+        result = (
+            admin.table("user_progress")
+            .select("*")
+            .execute()
+        )
+
+        return {
+            item["user_id"]: item.get("progress", {})
+            for item in (result.data or [])
+        }
+
+    except Exception as e:
+        st.error(f"학습 진도를 불러오지 못했습니다: {e}")
+        return {}
+
+
+def get_progress_summary(progress):
+    """기존 progress 구조를 기준으로 진도율을 계산합니다."""
+
+    meaning = safe_percent(progress.get("meaning", 0))
+    spelling = safe_percent(progress.get("spelling", 0))
+    reading = safe_percent(progress.get("reading", 0))
+    third = safe_percent(progress.get("third", 0))
+    imperative = safe_percent(progress.get("imperative", 0))
+
+    scenes = progress.get("scenes", [])
+    scene_count = len(scenes) if isinstance(scenes, list) else 0
+    scene_percent = round(min(scene_count, 6) / 6 * 100)
+
+    vocabulary = round((meaning + spelling) / 2)
+    reading_total = round((reading + scene_percent) / 2)
+    grammar = round((third + imperative) / 2)
+
+    total = round(
+        (vocabulary + reading_total + grammar) / 3
+    )
+
+    return {
+        "전체 진도율": total,
+        "Vocabulary": vocabulary,
+        "Reading": reading_total,
+        "Grammar": grammar,
+        "완료 장면": f"{min(scene_count, 6)}/6",
+    }
+
+
+def make_csv(rows):
+    if not rows:
+        return None
+
+    buffer = io.StringIO()
+
+    writer = csv.DictWriter(
+        buffer,
+        fieldnames=list(rows[0].keys())
+    )
+
+    writer.writeheader()
+    writer.writerows(rows)
+
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+# --------------------------------------------------
 # Header
 # --------------------------------------------------
 
 profile = st.session_state.get("profile", {})
 
 st.title("📊 Teacher Dashboard")
+
 st.caption(
     f"Welcome, {profile.get('display_name', 'Teacher')}! "
     "학생 계정과 학습 활동을 관리할 수 있습니다."
@@ -50,8 +125,10 @@ st.caption(
 
 students = fetch_all_students()
 logs = fetch_student_logs()
+progress_data = get_progress_data()
 
 student_count = len(students)
+
 quiz_logs = [
     log for log in logs
     if log.get("event_type") == "quiz"
@@ -81,8 +158,9 @@ st.divider()
 # Tabs
 # --------------------------------------------------
 
-create_tab, students_tab, records_tab, quiz_tab = st.tabs(
+progress_tab, create_tab, students_tab, records_tab, quiz_tab = st.tabs(
     [
+        "📈 학생별 학습 진도",
         "➕ 학생 계정 생성",
         "👥 학생 관리",
         "📚 학습 활동 기록",
@@ -92,10 +170,99 @@ create_tab, students_tab, records_tab, quiz_tab = st.tabs(
 
 
 # --------------------------------------------------
-# 1. Create student account
+# 1. Student progress
+# --------------------------------------------------
+
+with progress_tab:
+
+    st.subheader("학생별 학습 진도")
+
+    if students:
+
+        progress_rows = []
+
+        for student in students:
+
+            user_id = student.get("user_id", "")
+            progress = progress_data.get(user_id, {})
+
+            summary = get_progress_summary(progress)
+
+            progress_rows.append({
+                "학생 코드": student.get("student_code", ""),
+                "학생 이름": student.get("display_name", ""),
+                **summary
+            })
+
+        st.dataframe(
+            progress_rows,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        selected_progress_student = st.selectbox(
+            "자세히 볼 학생 선택",
+            options=[
+                f'{s.get("display_name", "")} ({s.get("student_code", "")})'
+                for s in students
+            ],
+            key="progress_student_select"
+        )
+
+        selected_code = (
+            selected_progress_student
+            .rsplit("(", 1)[-1]
+            .rstrip(")")
+        )
+
+        selected_student = next(
+            (
+                s for s in students
+                if s.get("student_code") == selected_code
+            ),
+            None
+        )
+
+        if selected_student:
+
+            student_progress = progress_data.get(
+                selected_student.get("user_id", ""),
+                {}
+            )
+
+            summary = get_progress_summary(student_progress)
+
+            st.markdown(
+                f'### {selected_student.get("display_name", "")} '
+                f'({selected_code})'
+            )
+
+            for label in [
+                "Vocabulary",
+                "Reading",
+                "Grammar",
+                "전체 진도율"
+            ]:
+
+                value = summary[label]
+
+                st.write(f"**{label} · {value}%**")
+                st.progress(value / 100)
+
+            st.caption(
+                f'완료한 Reading 장면: {summary["완료 장면"]}'
+            )
+
+    else:
+        st.info("등록된 학생이 없습니다.")
+
+
+# --------------------------------------------------
+# 2. Create student account
 # --------------------------------------------------
 
 with create_tab:
+
     st.subheader("새 학생 계정 만들기")
 
     st.info(
@@ -104,6 +271,7 @@ with create_tab:
     )
 
     with st.form("create_student_form"):
+
         student_code = st.text_input(
             "학생 코드",
             placeholder="예: 20260101"
@@ -131,6 +299,7 @@ with create_tab:
         )
 
     if submitted:
+
         if not student_code.strip():
             st.error("학생 코드를 입력해 주세요.")
 
@@ -141,6 +310,7 @@ with create_tab:
             st.error("두 비밀번호가 일치하지 않습니다.")
 
         else:
+
             ok, message = create_student(
                 student_code,
                 student_name,
@@ -155,13 +325,15 @@ with create_tab:
 
 
 # --------------------------------------------------
-# 2. Student management
+# 3. Student management
 # --------------------------------------------------
 
 with students_tab:
+
     st.subheader("등록된 학생 관리")
 
     if students:
+
         st.dataframe(
             [
                 {
@@ -176,6 +348,7 @@ with students_tab:
         )
 
         st.divider()
+
         st.subheader("학생 비밀번호 변경")
 
         student_options = {
@@ -187,6 +360,7 @@ with students_tab:
         }
 
         with st.form("reset_student_password_form"):
+
             selected_student = st.selectbox(
                 "학생 선택",
                 options=list(student_options.keys())
@@ -208,6 +382,7 @@ with students_tab:
             )
 
         if reset_submitted:
+
             if new_password != confirm_new_password:
                 st.error("두 비밀번호가 일치하지 않습니다.")
 
@@ -215,6 +390,7 @@ with students_tab:
                 st.error("비밀번호는 8자 이상이어야 합니다.")
 
             else:
+
                 selected_code = student_options[selected_student]
 
                 ok, message = update_student_password(
@@ -232,13 +408,15 @@ with students_tab:
 
 
 # --------------------------------------------------
-# 3. Learning activity records
+# 4. Learning activity records
 # --------------------------------------------------
 
 with records_tab:
+
     st.subheader("학생 학습 활동 기록")
 
     if students:
+
         filter_options = ["전체 학생"] + [
             f"{item.get('display_name', '')} "
             f"({item.get('student_code', '')})"
@@ -253,14 +431,22 @@ with records_tab:
 
         if selected_filter == "전체 학생":
             filtered_logs = logs
+
         else:
-            selected_code = selected_filter.rsplit("(", 1)[-1].rstrip(")")
+
+            selected_code = (
+                selected_filter
+                .rsplit("(", 1)[-1]
+                .rstrip(")")
+            )
+
             filtered_logs = [
                 log for log in logs
                 if log.get("student_id") == selected_code
             ]
 
         if filtered_logs:
+
             activity_rows = [
                 {
                     "학생 코드": log.get("student_id", ""),
@@ -278,6 +464,17 @@ with records_tab:
                 use_container_width=True,
                 hide_index=True
             )
+
+            activity_csv = make_csv(activity_rows)
+
+            st.download_button(
+                "📥 학습 활동 CSV 다운로드",
+                data=activity_csv,
+                file_name="student_activity_records.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
         else:
             st.info("조회할 학습 활동 기록이 없습니다.")
 
@@ -286,13 +483,15 @@ with records_tab:
 
 
 # --------------------------------------------------
-# 4. Quiz results
+# 5. Quiz results
 # --------------------------------------------------
 
 with quiz_tab:
+
     st.subheader("학생 퀴즈 결과")
 
     if quiz_logs:
+
         quiz_rows = [
             {
                 "학생 코드": log.get("student_id", ""),
@@ -311,33 +510,30 @@ with quiz_tab:
             hide_index=True
         )
 
-        # CSV download
-        csv_buffer = io.StringIO()
-
-        writer = csv.DictWriter(
-            csv_buffer,
-            fieldnames=list(quiz_rows[0].keys())
-        )
-
-        writer.writeheader()
-        writer.writerows(quiz_rows)
+        quiz_csv = make_csv(quiz_rows)
 
         st.download_button(
             label="📥 퀴즈 결과 CSV 다운로드",
-            data=csv_buffer.getvalue().encode("utf-8-sig"),
+            data=quiz_csv,
             file_name="student_quiz_results.csv",
             mime="text/csv",
             use_container_width=True
         )
 
     else:
+
         st.info(
             "아직 저장된 퀴즈 결과가 없습니다. "
             "학생들이 퀴즈를 완료하면 이곳에 표시됩니다."
         )
 
 
+# --------------------------------------------------
+# Refresh
+# --------------------------------------------------
+
 st.divider()
 
 if st.button("🔄 대시보드 새로고침"):
     st.rerun()
+
