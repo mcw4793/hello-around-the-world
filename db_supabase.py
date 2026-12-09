@@ -1,5 +1,6 @@
 
 import re
+import copy
 import streamlit as st
 from supabase import create_client
 
@@ -10,7 +11,9 @@ from supabase import create_client
 
 def get_client():
     """일반 사용자 인증 및 본인 데이터 접근용 클라이언트"""
+
     url = st.secrets["SUPABASE_URL"]
+
     key = st.secrets.get(
         "SUPABASE_KEY",
         st.secrets.get("SUPABASE_PUBLISHABLE_KEY", "")
@@ -23,8 +26,10 @@ def get_client():
 
 
 def get_admin_client():
-    """교사용 계정 관리 및 전체 학습 기록 조회용 서버 클라이언트"""
+    """교사용 계정 관리 및 전체 데이터 조회용 서버 클라이언트"""
+
     url = st.secrets["SUPABASE_URL"]
+
     secret = st.secrets.get(
         "SUPABASE_SECRET_KEY",
         st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -42,10 +47,13 @@ def get_admin_client():
 
 def student_email(student_code):
     """학생 코드로 Supabase 내부 인증 이메일 생성"""
+
     code = str(student_code).strip()
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{3,30}", code):
-        raise ValueError("학생 코드는 3~30자의 영문, 숫자, - 또는 _만 사용할 수 있습니다.")
+        raise ValueError(
+            "학생 코드는 3~30자의 영문, 숫자, - 또는 _만 사용할 수 있습니다."
+        )
 
     return f"{code.lower()}@students.example.invalid"
 
@@ -55,16 +63,41 @@ def student_email(student_code):
 # --------------------------------------------------
 
 def set_login_session(client, user, profile):
+
     st.session_state["supabase"] = client
     st.session_state["user"] = user
     st.session_state["profile"] = profile
     st.session_state["role"] = profile["role"]
 
     if profile["role"] == "student":
+
         st.session_state["student"] = {
             "student_id": profile.get("student_code", ""),
             "name": profile.get("display_name", "")
         }
+
+
+def load_student_progress():
+
+    """로그인한 학생의 클라우드 학습 진도 불러오기"""
+
+    try:
+        from app_pages.common import (
+            DEFAULT_PROGRESS,
+            load_cloud_data
+        )
+
+        # 이전 계정의 진도가 남지 않도록 초기화
+        st.session_state["progress"] = copy.deepcopy(
+            DEFAULT_PROGRESS
+        )
+
+        load_cloud_data()
+
+    except Exception as exc:
+        st.warning(
+            f"저장된 학습 진도를 불러오지 못했습니다: {exc}"
+        )
 
 
 # --------------------------------------------------
@@ -72,6 +105,7 @@ def set_login_session(client, user, profile):
 # --------------------------------------------------
 
 def login_student(student_code, password):
+
     try:
         code = str(student_code).strip()
 
@@ -107,13 +141,20 @@ def login_student(student_code, password):
 
         set_login_session(client, user, profile)
 
+        # 학생의 기존 학습 진도 불러오기
+        load_student_progress()
+
         return True, {
             "student_id": profile.get("student_code"),
             "name": profile.get("display_name")
         }, "로그인에 성공했습니다."
 
     except Exception:
-        return False, None, "로그인에 실패했습니다. 학생 코드와 비밀번호를 확인해 주세요."
+        return (
+            False,
+            None,
+            "로그인에 실패했습니다. 학생 코드와 비밀번호를 확인해 주세요."
+        )
 
 
 # --------------------------------------------------
@@ -121,6 +162,7 @@ def login_student(student_code, password):
 # --------------------------------------------------
 
 def login_teacher(email, password):
+
     try:
         if not email.strip() or not password:
             return False, "이메일과 비밀번호를 입력해 주세요."
@@ -161,6 +203,7 @@ def login_teacher(email, password):
 # --------------------------------------------------
 
 def create_student(student_code, display_name, password):
+
     admin = None
     created_user_id = None
 
@@ -175,6 +218,7 @@ def create_student(student_code, display_name, password):
             return False, "비밀번호는 8자 이상으로 설정해 주세요."
 
         email = student_email(code)
+
         admin = get_admin_client()
 
         existing = (
@@ -206,6 +250,7 @@ def create_student(student_code, display_name, password):
         return True, f"{name} 학생 계정이 생성되었습니다."
 
     except Exception as exc:
+
         # 프로필 생성 실패 시 인증 사용자도 정리
         if admin and created_user_id:
             try:
@@ -217,6 +262,7 @@ def create_student(student_code, display_name, password):
 
 
 def update_student_password(student_code, new_password):
+
     try:
         if len(new_password) < 8:
             return False, "비밀번호는 8자 이상이어야 합니다."
@@ -250,6 +296,7 @@ def update_student_password(student_code, new_password):
 # --------------------------------------------------
 
 def fetch_all_students():
+
     try:
         admin = get_admin_client()
 
@@ -269,6 +316,7 @@ def fetch_all_students():
 
 
 def fetch_student_logs(student_code=None):
+
     try:
         admin = get_admin_client()
 
@@ -279,6 +327,7 @@ def fetch_student_logs(student_code=None):
         )
 
         if student_code:
+
             profile_result = (
                 admin.table("profiles")
                 .select("user_id")
@@ -288,12 +337,16 @@ def fetch_student_logs(student_code=None):
                 .execute()
             )
 
-            query = query.eq("user_id", profile_result.data["user_id"])
+            query = query.eq(
+                "user_id",
+                profile_result.data["user_id"]
+            )
 
         result = query.execute()
         logs = result.data or []
 
         profiles = fetch_all_students()
+
         names = {
             item["user_id"]: {
                 "student_id": item.get("student_code", ""),
@@ -303,7 +356,9 @@ def fetch_student_logs(student_code=None):
         }
 
         for log in logs:
+
             student = names.get(log.get("user_id"), {})
+
             log["student_id"] = student.get("student_id", "")
             log["name"] = student.get("name", "")
 
@@ -319,6 +374,7 @@ def fetch_student_logs(student_code=None):
 # --------------------------------------------------
 
 def logout():
+
     client = st.session_state.get("supabase")
 
     if client:
@@ -334,7 +390,8 @@ def logout():
         "role",
         "student",
         "teacher_authenticated",
-        "quiz"
+        "quiz",
+        "cloud_loaded"
     ]:
         st.session_state.pop(key, None)
 
