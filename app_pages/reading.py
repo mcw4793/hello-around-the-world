@@ -9,14 +9,18 @@ from app_pages.common import (
     start_quiz,
     quiz_ui,
     quiz_results,
-    save_progress
+    save_progress,
+    log_activity
 )
 
 
 set_page_title("🌍 Reading", "Hello Around the World")
 
 
+# --------------------------------
 # 진행 중인 Reading Quiz 표시
+# --------------------------------
+
 if (
     st.session_state.get("quiz")
     and st.session_state.quiz["mode"] == "reading"
@@ -107,9 +111,7 @@ with tab_story:
 
         with st.container(border=True):
 
-            st.caption(
-                f"Sentence {i}"
-            )
+            st.caption(f"Sentence {i}")
 
             st.write(english)
 
@@ -133,7 +135,19 @@ with tab_story:
             set(progress["scenes"])
         )
 
+        # 기존 학습 진도 저장
         save_progress()
+
+        # 교사 대시보드에 학습 완료 기록 저장
+        log_activity(
+            activity_name=f'Reading - Scene {idx + 1}: {scene["title"]}',
+            event_type="completion",
+            details={
+                "scene_number": idx + 1,
+                "scene_title": scene["title"],
+                "country": scene["country"]
+            }
+        )
 
         st.success(
             "이 장면의 학습을 완료했어요!"
