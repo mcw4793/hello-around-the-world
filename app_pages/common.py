@@ -1,10 +1,15 @@
 
 import json
 import hashlib
+import random
 from pathlib import Path
 
 import streamlit as st
 
+
+# --------------------------------------------------
+# Data
+# --------------------------------------------------
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +23,6 @@ READING_QUESTIONS = DATA["readingQuestions"]
 THIRD_QUESTIONS = DATA["thirdPersonQuestions"]
 IMPERATIVE_QUESTIONS = DATA["imperativeQuestions"]
 
-
 DEFAULT_PROGRESS = {
     "meaning": 0,
     "spelling": 0,
@@ -28,14 +32,27 @@ DEFAULT_PROGRESS = {
     "scenes": []
 }
 
+QUIZ_NAMES = {
+    "meaning": "Meaning Test",
+    "spelling": "Spelling Test",
+    "reading": "Reading Quiz",
+    "third": "Third-Person Singular Quiz",
+    "imperative": "Imperatives & Let's Quiz"
+}
 
-# --------------------------------
-# CSS 및 초기 설정
-# --------------------------------
+
+# --------------------------------------------------
+# CSS and initial settings
+# --------------------------------------------------
 
 def inject_css():
-    css = (ROOT / "styles" / "style.css").read_text(encoding="utf-8")
-    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+    css = (ROOT / "styles" / "style.css").read_text(
+        encoding="utf-8"
+    )
+    st.markdown(
+        f"<style>{css}</style>",
+        unsafe_allow_html=True
+    )
 
 
 def init_state():
@@ -52,9 +69,9 @@ def init_state():
         st.session_state.speed = 0.9
 
 
-# --------------------------------
-# 학습 진도
-# --------------------------------
+# --------------------------------------------------
+# Learning progress
+# --------------------------------------------------
 
 def progress_percent(value):
     return max(0, min(100, round(float(value or 0))))
@@ -91,9 +108,9 @@ def progress_bar(value):
     st.progress(progress_percent(value) / 100)
 
 
-# --------------------------------
-# MP3 음성 재생
-# --------------------------------
+# --------------------------------------------------
+# Audio
+# --------------------------------------------------
 
 def audio(text, label="🔊 듣기"):
     text = str(text)
@@ -106,7 +123,6 @@ def audio(text, label="🔊 듣기"):
 
     if audio_path.exists():
         st.caption(label)
-
         st.audio(
             audio_path.read_bytes(),
             format="audio/mp3"
@@ -117,23 +133,25 @@ def audio(text, label="🔊 듣기"):
         )
 
 
-# --------------------------------
-# Supabase 진도 저장
-# --------------------------------
+# --------------------------------------------------
+# Supabase progress and learning records
+# --------------------------------------------------
 
 def save_progress():
     client = st.session_state.get("supabase")
     user = st.session_state.get("user")
 
-    if client and user:
-        try:
-            client.table("user_progress").upsert({
-                "user_id": user.id,
-                "progress": st.session_state.progress
-            }).execute()
+    if not (client and user):
+        return
 
-        except Exception as exc:
-            st.warning(f"진도 저장에 실패했어요: {exc}")
+    try:
+        client.table("user_progress").upsert({
+            "user_id": user.id,
+            "progress": st.session_state.progress
+        }).execute()
+
+    except Exception as exc:
+        st.warning(f"진도 저장에 실패했어요: {exc}")
 
 
 def load_cloud_data():
@@ -155,13 +173,63 @@ def load_cloud_data():
         if result.data and result.data.get("progress"):
             st.session_state.progress = result.data["progress"]
 
-    except Exception:
-        pass
+    except Exception as exc:
+        st.warning(f"저장된 진도를 불러오지 못했어요: {exc}")
 
 
-# --------------------------------
-# 페이지 제목
-# --------------------------------
+def log_activity(
+    activity_name,
+    event_type="activity",
+    score=None,
+    max_score=None,
+    details=None
+):
+    """
+    학생의 학습 활동을 learning_records 테이블에 저장합니다.
+
+    event_type:
+    - activity
+    - quiz
+    - completion
+    """
+
+    client = st.session_state.get("supabase")
+    user = st.session_state.get("user")
+
+    if not (client and user):
+        return False
+
+    if event_type not in ["activity", "quiz", "completion"]:
+        return False
+
+    try:
+        record = {
+            "user_id": user.id,
+            "activity_name": str(activity_name),
+            "event_type": event_type,
+            "details": details or {}
+        }
+
+        if score is not None:
+            record["score"] = score
+
+        if max_score is not None:
+            record["max_score"] = max_score
+
+        client.table("learning_records").insert(
+            record
+        ).execute()
+
+        return True
+
+    except Exception as exc:
+        st.warning(f"학습 기록 저장에 실패했어요: {exc}")
+        return False
+
+
+# --------------------------------------------------
+# Page title
+# --------------------------------------------------
 
 def set_page_title(title, subtitle=None):
     st.title(title)
@@ -170,14 +238,12 @@ def set_page_title(title, subtitle=None):
         st.caption(subtitle)
 
 
-# --------------------------------
-# 퀴즈 문제 생성
-# --------------------------------
+# --------------------------------------------------
+# Quiz question generation
+# --------------------------------------------------
 
 def quiz_questions(mode):
     if mode == "meaning":
-        import random
-
         result = []
 
         for word in WORDS:
@@ -210,8 +276,6 @@ def quiz_questions(mode):
         return result
 
     if mode == "spelling":
-        import random
-
         result = [{
             "type": "typing",
             "question": "발음을 듣고 영어 단어를 입력하세요.",
@@ -236,13 +300,11 @@ def quiz_questions(mode):
     return []
 
 
-# --------------------------------
-# 퀴즈 시작
-# --------------------------------
+# --------------------------------------------------
+# Start quiz
+# --------------------------------------------------
 
 def start_quiz(mode, questions=None, review=False):
-    import random
-
     qs = [
         dict(q)
         for q in (
@@ -256,9 +318,11 @@ def start_quiz(mode, questions=None, review=False):
 
     for q in qs:
         if q.get("options"):
+            q["options"] = list(q["options"])
             random.shuffle(q["options"])
 
         if q.get("tokens"):
+            q["tokens"] = list(q["tokens"])
             random.shuffle(q["tokens"])
 
     st.session_state.quiz = {
@@ -273,7 +337,8 @@ def start_quiz(mode, questions=None, review=False):
         "review": review,
         "feedback": None,
         "chosen": [],
-        "selected_option": None
+        "selected_option": None,
+        "finished": False
     }
 
 
@@ -288,9 +353,9 @@ def normalize(value):
     )
 
 
-# --------------------------------
-# 선택형 버튼 색상
-# --------------------------------
+# --------------------------------------------------
+# Answer button styling
+# --------------------------------------------------
 
 def style_answer_button(key, color):
     st.markdown(
@@ -301,13 +366,11 @@ def style_answer_button(key, color):
             color: white !important;
             border: 1px solid {color} !important;
         }}
-
         .st-key-{key} button:hover {{
             background-color: {color} !important;
             color: white !important;
             border: 1px solid {color} !important;
         }}
-
         .st-key-{key} button:disabled {{
             opacity: 1 !important;
             color: white !important;
@@ -318,9 +381,9 @@ def style_answer_button(key, color):
     )
 
 
-# --------------------------------
-# 퀴즈 화면
-# --------------------------------
+# --------------------------------------------------
+# Quiz interface
+# --------------------------------------------------
 
 def quiz_ui():
     qz = st.session_state.get("quiz")
@@ -328,18 +391,13 @@ def quiz_ui():
     if not qz or qz.get("finished"):
         return False
 
+    if qz["index"] >= len(qz["questions"]):
+        return False
+
     q = qz["questions"][qz["index"]]
 
-    names = {
-        "meaning": "Meaning Test",
-        "spelling": "Spelling Test",
-        "reading": "Reading Quiz",
-        "third": "Third-Person Singular Quiz",
-        "imperative": "Imperatives & Let’s Quiz"
-    }
-
     st.markdown(
-        f'### {names[qz["mode"]]} '
+        f'### {QUIZ_NAMES.get(qz["mode"], "Quiz")} '
         f'{"· Review" if qz["review"] else ""}'
     )
 
@@ -361,18 +419,17 @@ def quiz_ui():
 
     answer = None
 
-    # 선택형 문제
+    # Multiple-choice questions
     if q["type"] == "choice":
-
         for i, option in enumerate(q["options"]):
             button_key = f'choice_{qz["index"]}_{i}'
 
-            # 정답을 맞혔을 때 정답 버튼 초록색
-            if qz["answered"] and normalize(option) == normalize(q["answer"]):
+            if (
+                qz["answered"]
+                and normalize(option) == normalize(q["answer"])
+            ):
                 button_color = "#198754"
 
-            # 두 번째 오답 이후 정답 버튼 초록색,
-            # 선택한 오답 버튼 빨간색
             elif (
                 qz["answered"]
                 and qz.get("selected_option") is not None
@@ -380,7 +437,6 @@ def quiz_ui():
             ):
                 button_color = "#dc3545"
 
-            # 첫 번째 오답을 선택한 버튼 빨간색
             elif (
                 qz.get("selected_option") is not None
                 and qz["attempts"] == 1
@@ -401,9 +457,8 @@ def quiz_ui():
             ):
                 answer = option
 
-    # 주관식 문제
+    # Typing questions
     elif not qz["answered"] and q["type"] == "typing":
-
         with st.form(f'answer_form_{qz["index"]}'):
             typed = st.text_input(
                 "정답 입력",
@@ -415,9 +470,8 @@ def quiz_ui():
         if submitted:
             answer = typed
 
-    # 문장 배열 문제
+    # Sentence-order questions
     elif not qz["answered"] and q["type"] == "order":
-
         st.caption("단어를 올바른 순서로 배열하세요.")
 
         tokens = q["tokens"]
@@ -470,16 +524,12 @@ def quiz_ui():
                 for i in st.session_state.order_value
             )
 
-    # --------------------------------
-    # 정답 확인 및 피드백 처리
-    # --------------------------------
-
+    # Answer checking
     if answer is not None:
         qz["attempts"] += 1
         qz["selected_option"] = answer
 
         if normalize(answer) == normalize(q["answer"]):
-
             qz["score"] += 1
 
             if qz["attempts"] == 1:
@@ -489,14 +539,12 @@ def quiz_ui():
             qz["answered"] = True
 
         elif qz["attempts"] == 1:
-
             if q not in qz["wrong"]:
                 qz["wrong"].append(q)
 
             qz["feedback"] = ("retry", "Try again!")
 
         else:
-
             if q not in qz["wrong"]:
                 qz["wrong"].append(q)
 
@@ -509,10 +557,7 @@ def quiz_ui():
 
         st.rerun()
 
-    # --------------------------------
-    # 피드백 표시
-    # --------------------------------
-
+    # Feedback
     if qz.get("feedback"):
         kind, message = qz["feedback"]
 
@@ -526,12 +571,8 @@ def quiz_ui():
             st.error(message)
             st.write(q["explanation"])
 
-    # --------------------------------
-    # 다음 문제
-    # --------------------------------
-
+    # Next question
     if qz["answered"]:
-
         if st.button(
             "다음 문제 →"
             if qz["index"] < len(qz["questions"]) - 1
@@ -543,9 +584,6 @@ def quiz_ui():
             qz["answered"] = False
             qz["feedback"] = None
             qz["selected_option"] = None
-
-            if "typed_" in st.session_state:
-                pass
 
             if qz["index"] >= len(qz["questions"]):
                 finish_quiz()
@@ -559,12 +597,16 @@ def quiz_ui():
     return True
 
 
-# --------------------------------
-# 퀴즈 종료
-# --------------------------------
+# --------------------------------------------------
+# Finish quiz and save results
+# --------------------------------------------------
 
 def finish_quiz():
     qz = st.session_state.quiz
+
+    # 중복 저장 방지
+    if qz.get("finished"):
+        return
 
     total = len(qz["questions"])
 
@@ -574,21 +616,36 @@ def finish_quiz():
     )
 
     if not qz["review"]:
-        key = qz["mode"]
+        mode = qz["mode"]
 
-        st.session_state.progress[key] = max(
-            st.session_state.progress.get(key, 0),
+        # Update the highest progress score
+        st.session_state.progress[mode] = max(
+            st.session_state.progress.get(mode, 0),
             accuracy
         )
 
         save_progress()
 
+        # Save quiz result to learning_records
+        log_activity(
+            activity_name=QUIZ_NAMES.get(mode, mode),
+            event_type="quiz",
+            score=qz["score"],
+            max_score=total,
+            details={
+                "accuracy": accuracy,
+                "first_try_correct": qz["first_correct"],
+                "wrong_questions": len(qz["wrong"]),
+                "mode": mode
+            }
+        )
+
     qz["finished"] = True
 
 
-# --------------------------------
-# 퀴즈 결과
-# --------------------------------
+# --------------------------------------------------
+# Quiz results
+# --------------------------------------------------
 
 def quiz_results():
     qz = st.session_state.get("quiz")
@@ -621,7 +678,6 @@ def quiz_results():
 
     if qz["wrong"]:
         with st.expander("📝 My Review Notes", expanded=True):
-
             for i, item in enumerate(qz["wrong"], 1):
                 st.markdown(
                     f'**{i}. {item["question"]}**'
@@ -639,7 +695,6 @@ def quiz_results():
                 qz["wrong"],
                 review=True
             )
-
             st.rerun()
 
     if st.button("전체 다시 풀기"):
